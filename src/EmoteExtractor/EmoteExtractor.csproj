@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <LangVersion>preview</LangVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="EpicManifestParser" Version="3.0.0-preview.1" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+    <PackageReference Include="Infrablack.UE4Config" Version="0.7.2.97" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../external/FortnitePorting/external/CUE4Parse/CUE4Parse/CUE4Parse.csproj" />
+    <ProjectReference Include="../../external/FortnitePorting/external/CUE4Parse/CUE4Parse-Conversion/CUE4Parse-Conversion.csproj" />
+    <ProjectReference Include="../../external/FortnitePorting/src/FortnitePorting.CUE4Parse/FortnitePorting.CUE4Parse.csproj" />
+  </ItemGroup>
+</Project>

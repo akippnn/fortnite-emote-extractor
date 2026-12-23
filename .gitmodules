@@ -1,0 +1,3 @@
+[submodule "external/FortnitePorting"]
+	path = external/FortnitePorting
+	url = https://github.com/h4lfheart/FortnitePorting.git

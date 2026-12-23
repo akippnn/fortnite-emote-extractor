@@ -1,0 +1,30 @@
+# Build artifacts
+bin/
+obj/
+.vs/
+*.user
+
+# Local runtime caches & extracted outputs
+.cache/
+out/
+stage-out/
+*.manifest
+*.usmap
+*.chunk
+*.iopart
+*.psa
+*.psk
+*.pskx
+*.ogg
+*.wav
+*.rada
+*.binka
+fp-cache-init-list.txt
+fp-cache-now.txt
+
+# Downloaded external audio tools
+external/audio-tools/
+
+# OS / editor
+.DS_Store
+Thumbs.db
