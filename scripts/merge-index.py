@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Merge batched EmoteExtractor animation and sound index files into a unified index.json."""
+"""Merge batched EmoteExtractor animation, sound, and UE metadata JSON files into index.json + group_emotes.json."""
 
 from __future__ import annotations
 
@@ -7,7 +7,20 @@ import argparse
 import glob
 import json
 import os
+import re
 from datetime import datetime, timezone
+
+GROUP_TAGS = {
+    "Cosmetics.UserFacingFlags.Emote.Group",
+    "Cosmetics.UserFacingFlags.Synced",
+    "Cosmetics.EmoteFlags.FollowerEmote",
+    "Cosmetics.EmoteFlags.LeaderEmote",
+    "Cosmetics.EmoteType.AdHocSquad.Join",
+    "Cosmetics.EmoteType.AdHocSquad.Sync",
+    "Cosmetics.EmoteType.AdHocSquad.Leave",
+}
+
+ROLE_SUFFIX_RE = re.compile(r"(_Sync|_Follower|_Joiner\d*|_Leader|_Owned)+$", re.IGNORECASE)
 
 
 def load_json(path: str):
@@ -15,14 +28,161 @@ def load_json(path: str):
         return json.load(f)
 
 
+def build_group_emotes_manifest(index: dict) -> dict:
+    emotes = index.get("emotes", [])
+    by_id = {e["Id"].lower(): e for e in emotes}
+
+    # Collect explicit links from UE properties
+    referenced_children: set[str] = set()
+    group_entries: list[dict] = []
+
+    for e in emotes:
+        meta = e.get("Metadata") or {}
+        for field in (
+            "GroupEmoteToStartLeader",
+            "GroupEmoteToStartFollower",
+            "GroupEmoteToStartLeaderIfBothOwn",
+            "GroupEmoteToStartFollowerIfBothOwn",
+            "GroupEmoteToStartLeaderAdHoc",
+            "GroupEmoteToStartFollowerAdHoc",
+        ):
+            ref = meta.get(field)
+            if ref:
+                referenced_children.add(ref.lower())
+
+    # Index suffix companions by base ID
+    companions_by_base: dict[str, list[str]] = {}
+    for e in emotes:
+        eid = e["Id"]
+        if ROLE_SUFFIX_RE.search(eid):
+            base = ROLE_SUFFIX_RE.sub("", eid).lower()
+            companions_by_base.setdefault(base, []).append(eid)
+
+    for e in emotes:
+        eid = e["Id"]
+        eid_l = eid.lower()
+        tags = set(e.get("Tags") or [])
+        meta = e.get("Metadata") or {}
+
+        signals: list[str] = []
+        if meta.get("IsGroupEmote"):
+            signals.append("ue:bGroupEmote")
+        if meta.get("IsGroupAnimationSync"):
+            signals.append("ue:bGroupAnimationSync")
+        for field in (
+            "GroupEmoteToStartLeader",
+            "GroupEmoteToStartFollower",
+            "GroupEmoteToStartLeaderIfBothOwn",
+            "GroupEmoteToStartFollowerIfBothOwn",
+            "GroupEmoteToStartLeaderAdHoc",
+            "GroupEmoteToStartFollowerAdHoc",
+        ):
+            if meta.get(field):
+                signals.append(f"ue:{field}")
+
+        matched_tags = sorted(GROUP_TAGS.intersection(tags))
+        for t in matched_tags:
+            signals.append(f"tag:{t}")
+
+        if eid_l in referenced_children:
+            signals.append("linked:childOfGroupEmote")
+
+        is_role_companion = bool(ROLE_SUFFIX_RE.search(eid))
+        if is_role_companion:
+            signals.append("id:roleSuffix")
+
+        suffix_companions = sorted(companions_by_base.get(eid_l, []), key=str.lower)
+        if suffix_companions:
+            signals.append("id:hasRoleCompanions")
+
+        if not signals:
+            continue
+
+        # Collect linked role IDs (explicit UE links + suffix companions)
+        linked_roles: dict[str, str] = {}
+        for key, field in (
+            ("leader", "GroupEmoteToStartLeader"),
+            ("follower", "GroupEmoteToStartFollower"),
+            ("leaderIfBothOwn", "GroupEmoteToStartLeaderIfBothOwn"),
+            ("followerIfBothOwn", "GroupEmoteToStartFollowerIfBothOwn"),
+            ("leaderAdHoc", "GroupEmoteToStartLeaderAdHoc"),
+            ("followerAdHoc", "GroupEmoteToStartFollowerAdHoc"),
+        ):
+            val = meta.get(field)
+            if val:
+                linked_roles[key] = val
+
+        # Determine role classification
+        role = "primary"
+        if "Cosmetics.EmoteFlags.FollowerEmote" in tags or re.search(r"(_Follower|_Joiner\d*)$", eid, re.IGNORECASE):
+            role = "follower_or_joiner"
+        elif "Cosmetics.EmoteFlags.LeaderEmote" in tags or re.search(r"_Leader$", eid, re.IGNORECASE):
+            role = "leader"
+        elif is_role_companion:
+            role = "companion"
+        elif eid_l in referenced_children and e.get("IsHidden"):
+            role = "companion"
+
+        group_entries.append({
+            "Id": eid,
+            "DisplayName": e.get("DisplayName", eid),
+            "Description": e.get("Description", ""),
+            "Role": role,
+            "IsHidden": e.get("IsHidden", False),
+            "DetectionSignals": signals,
+            "IsGroupEmote": bool(meta.get("IsGroupEmote")),
+            "IsGroupAnimationSync": bool(meta.get("IsGroupAnimationSync")),
+            "GroupSyncAnimOffset": meta.get("GroupSyncAnimOffset", 0.0),
+            "GroupEmotePositionOffset": meta.get("GroupEmotePositionOffset"),
+            "GroupEmotePositionOffsetTolerance": meta.get("GroupEmotePositionOffsetTolerance", 0.0),
+            "GroupEmoteFollowDistance": meta.get("GroupEmoteFollowDistance", 0.0),
+            "LockGroupEmoteLeaderRotation": bool(meta.get("LockGroupEmoteLeaderRotation")),
+            "GroupEmoteLeaderRotationYawOffset": meta.get("GroupEmoteLeaderRotationYawOffset", 0.0),
+            "GroupEmoteFollowerRotationYawOffset": meta.get("GroupEmoteFollowerRotationYawOffset", 0.0),
+            "IsMovingEmote": bool(meta.get("IsMovingEmote")),
+            "WalkForwardSpeed": meta.get("WalkForwardSpeed", 0.0),
+            "CustomDanceAbility": meta.get("CustomDanceAbility"),
+            "LinkedRoles": linked_roles,
+            "CompanionIds": suffix_companions,
+            "VariantCount": len(e.get("Variants", [])),
+            "Variants": [
+                {
+                    "Label": v.get("Label"),
+                    "SkeletonPath": v.get("SkeletonPath"),
+                    "PsaPaths": [s.get("PsaPath") for s in v.get("Sections", []) if s.get("PsaPath")],
+                    "OggPaths": [s.get("OggPath") for s in v.get("Sounds", []) if s.get("OggPath")],
+                }
+                for v in e.get("Variants", [])
+            ],
+        })
+
+    primary_entries = [g for g in group_entries if g["Role"] == "primary"]
+    return {
+        "fortniteVersion": index.get("fortniteVersion"),
+        "manifestVersion": index.get("manifestVersion"),
+        "generatedAtUtc": datetime.now(timezone.utc).isoformat(),
+        "stats": {
+            "totalGroupEntries": len(group_entries),
+            "primaryGroupEmotes": len(primary_entries),
+            "companionOrRoleEntries": len(group_entries) - len(primary_entries),
+            "withUeGroupEmoteFlag": sum(1 for g in group_entries if g["IsGroupEmote"]),
+            "withUeGroupSyncFlag": sum(1 for g in group_entries if g["IsGroupAnimationSync"]),
+            "withExplicitPositionOffset": sum(1 for g in group_entries if g["GroupEmotePositionOffset"] is not None),
+            "withExplicitLinkedRoles": sum(1 for g in group_entries if g["LinkedRoles"]),
+        },
+        "groupEmotes": group_entries,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Merge batched EmoteExtractor JSON outputs.")
-    parser.add_argument("--dir", required=True, help="Directory containing index.b*.json / sounds_index.s*.json")
+    parser.add_argument("--dir", required=True, help="Directory containing index.b*.json / sounds_index.s*.json / metadata*.json")
     args = parser.parse_args()
     stage = os.path.abspath(args.dir)
 
     anim_files = sorted(glob.glob(os.path.join(stage, "index.b*.json")))
     sound_files = sorted(glob.glob(os.path.join(stage, "sounds_index.s*.json")))
+    meta_files = sorted(glob.glob(os.path.join(stage, "metadata*.json")))
 
     index: dict | None = None
     anim_errors: list[dict] = []
@@ -163,14 +323,43 @@ def main() -> int:
         with open(os.path.join(stage, "sound_errors.json"), "w", encoding="utf-8") as f:
             json.dump(dedup_sound_errors, f, indent=2)
 
+    if meta_files and index is not None:
+        meta_map: dict[str, dict] = {}
+        for path in meta_files:
+            md = load_json(path)
+            for e in md.get("emotes", []):
+                meta_map[e["Id"].lower()] = e.get("Metadata") or {}
+
+        attached = 0
+        moving_count = 0
+        for emote in index["emotes"]:
+            m = meta_map.get(emote["Id"].lower())
+            if m is not None:
+                emote["Metadata"] = m
+                attached += 1
+                if m.get("IsMovingEmote"):
+                    moving_count += 1
+        index["stats"]["emotesWithDanceMetadata"] = attached
+        index["stats"]["movingEmotesCount"] = moving_count
+
     if index is None:
         print("[merge-index] No batch index files found.")
         return 1
 
+    group_manifest = build_group_emotes_manifest(index)
+    index["stats"]["groupEmotesTotalEntries"] = group_manifest["stats"]["totalGroupEntries"]
+    index["stats"]["groupEmotesPrimary"] = group_manifest["stats"]["primaryGroupEmotes"]
+
     out_path = os.path.join(stage, "index.json")
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(index, f, indent=2)
+
+    group_path = os.path.join(stage, "group_emotes.json")
+    with open(group_path, "w", encoding="utf-8") as f:
+        json.dump(group_manifest, f, indent=2)
+
     print("[merge-index] Unified stats:", json.dumps(index["stats"], indent=2))
+    print("[merge-index] Group emote stats:", json.dumps(group_manifest["stats"], indent=2))
     return 0
 
 

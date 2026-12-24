@@ -209,7 +209,7 @@ internal static class SoundExtractor
                         if (oggFiles.Count > 0)
                         {
                             var swFlush = Stopwatch.StartNew();
-                            var cmd = $"tar -cf - -C '{outDir}' sounds | ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 {sshTarget} \"tar -xf - -C '{sshDest}'\"";
+                            var cmd = $"COPYFILE_DISABLE=1 tar -cf - -C '{outDir}' sounds | ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 {sshTarget} \"tar -xf - -C '{sshDest}'\"";
                             Exception? flushEx = null;
                             for (var attempt = 1; attempt <= 5; attempt++)
                             {

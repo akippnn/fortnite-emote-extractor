@@ -12,7 +12,7 @@ Built on top of [`h4lfheart/FortnitePorting`](https://github.com/h4lfheart/Fortn
   - Additive corrective baking (`AdditiveCorrective` slot layered onto base pose sequences)
 - **Skeletons (`.psk`)** — ActorX skeletons referenced by each emote montage
 - **Audio (`.ogg`)** — Emote music and SFX from `FortAnimNotifyState_EmoteSound` (`SoundCue` trees & `MetaSoundSource` graphs) decoded from Fortnite's `.rada` / `.binka` / `.adpcm` formats into gapless-looping Ogg Vorbis
-- **Metadata (`index.json`)** — Unified manifest mapping every emote ID, display name, description, gameplay tags, variants, section timing, loop flags, `.psa`/`.psk` paths, and `.ogg` audio cues
+- **Metadata (`index.json` + `group_emotes.json`)** — Unified manifest mapping every emote ID, display name, description, gameplay tags, Unreal Engine choreography properties (`bGroupEmote`, `bGroupAnimationSync`, `GroupEmotePositionOffset` XYZ, yaw offsets, `GroupEmoteToStartLeader`/`Follower`/`*IfBothOwn`, `bMovingEmote`, `WalkForwardSpeed`, `CustomDanceAbility`), variants, section timing, loop flags, `.psa`/`.psk` paths, and `.ogg` audio cues, plus a curated `group_emotes.json` for synced/multiplayer emotes.
 
 ## Prerequisites
 
@@ -48,6 +48,10 @@ cd fortnite-emote-extractor
 
 # Extract audio for a single emote
 ./src/EmoteExtractor/bin/Release/net10.0/EmoteExtractor --sounds-only --filter EID_Floss --out ./out
+
+# Extract only Unreal Engine group/traversal metadata for all emotes (fast, no animations/audio)
+./src/EmoteExtractor/bin/Release/net10.0/EmoteExtractor --metadata-only --out ./out
+uv run python scripts/merge-index.py --dir ./out
 ```
 
 ### Full catalog extraction (batched, bounded disk cache)
@@ -76,7 +80,8 @@ out/
 ├── animations/        # Deduplicated ActorX .psa files by Unreal package path
 ├── skeletons/         # ActorX .psk skeleton files
 ├── sounds/            # Deduplicated Ogg Vorbis .ogg audio tracks
-├── index.json         # Unified metadata index linking emotes -> variants -> sections & sounds
+├── index.json         # Unified metadata index linking emotes -> UE metadata, variants, sections & sounds
+├── group_emotes.json  # Curated index of all synced/group emotes with offsets & leader/follower links
 ├── errors.json        # Any animation/package load errors (e.g. unreleased encrypted pakchunks)
 └── sound_errors.json  # Any audio decode errors
 ```

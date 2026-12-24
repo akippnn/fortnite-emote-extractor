@@ -17,6 +17,7 @@ using CUE4Parse.UE4.Assets.Exports.Animation;
 using CUE4Parse.UE4.Assets.Objects;
 using CUE4Parse.UE4.IO;
 using CUE4Parse.UE4.Objects.Core.i18N;
+using CUE4Parse.UE4.Objects.Core.Math;
 using CUE4Parse.UE4.Objects.GameplayTags;
 using CUE4Parse.UE4.Objects.UObject;
 using CUE4Parse.UE4.Readers;
@@ -204,6 +205,39 @@ internal sealed class EpicAuthResponse
     [JsonProperty("access_token")] public string AccessToken { get; set; } = "";
 }
 
+internal sealed class Vec3Record
+{
+    public float X { get; set; }
+    public float Y { get; set; }
+    public float Z { get; set; }
+}
+
+internal sealed class EmoteDanceMetadata
+{
+    public bool IsGroupEmote { get; set; }
+    public bool IsGroupAnimationSync { get; set; }
+    public float GroupSyncAnimOffset { get; set; }
+    public string? GroupEmoteToStartLeader { get; set; }
+    public string? GroupEmoteToStartFollower { get; set; }
+    public string? GroupEmoteToStartLeaderIfBothOwn { get; set; }
+    public string? GroupEmoteToStartFollowerIfBothOwn { get; set; }
+    public string? GroupEmoteToStartLeaderAdHoc { get; set; }
+    public string? GroupEmoteToStartFollowerAdHoc { get; set; }
+    public Vec3Record? GroupEmotePositionOffset { get; set; }
+    public float GroupEmotePositionOffsetTolerance { get; set; }
+    public float GroupEmoteFollowDistance { get; set; }
+    public bool LockGroupEmoteLeaderRotation { get; set; }
+    public float GroupEmoteLeaderRotationYawOffset { get; set; }
+    public float GroupEmoteFollowerRotationYawOffset { get; set; }
+    public bool IsMovingEmote { get; set; }
+    public float WalkForwardSpeed { get; set; }
+    public bool MoveForwardOnly { get; set; }
+    public bool MoveFollowingOnly { get; set; }
+    public bool HasFacialAnimation { get; set; }
+    public bool PlayRandomSection { get; set; }
+    public string? CustomDanceAbility { get; set; }
+}
+
 internal sealed class EmoteRecord
 {
     public string Id { get; set; } = "";
@@ -213,6 +247,7 @@ internal sealed class EmoteRecord
     public string ObjectPath { get; set; } = "";
     public bool IsHidden { get; set; }
     public List<string> Tags { get; set; } = [];
+    public EmoteDanceMetadata? Metadata { get; set; }
     public List<EmoteVariantRecord> Variants { get; set; } = [];
 }
 
@@ -286,6 +321,7 @@ public static class Program
               --flush-mb <MB>        Flush staged files to SSH host every N MB (default: 120)
               --filter <substr>      Only process emotes matching substring
               --sounds-only          Extract & decode emote audio tracks to Ogg Vorbis (.ogg)
+              --metadata-only        Extract only Unreal Engine emote/group metadata (metadata.json)
               --no-resume            Re-export files even if they already exist
               --wine-bin <path>      Path to Wine / CrossOver wine binary (for .rada/.binka on macOS/Linux)
               --wine-bottle <name>   CrossOver bottle name (optional)
@@ -309,6 +345,7 @@ public static class Program
         var concurrency = 8;
         var resume = true;
         var soundsOnly = false;
+        var metadataOnly = false;
         var flushMb = 120L;
         string? filterId = null;
         string? batchTag = null;
@@ -322,6 +359,21 @@ public static class Program
                 case "--help":
                     PrintUsage();
                     return 0;
+                case "--inspect-usmap" when i + 1 < args.Length:
+                {
+                    var usmap = new FileUsmapTypeMappingsProvider(args[++i], StringComparer.Ordinal);
+                    foreach (var cls in new[] { "AthenaDanceItemDefinition", "FortMontageItemDefinitionBase", "AthenaAdHocSquadsJoinDanceItemDefinition", "PiggybackDanceItemDefinition", "SparksJamEmoteItemDefinition", "FortEmoteItemDefinition" })
+                    {
+                        Console.WriteLine($"=== {cls} ===");
+                        if (usmap.MappingsForGame?.Types.TryGetValue(cls, out var st) == true)
+                        {
+                            Console.WriteLine($"  Super: {st.SuperType}");
+                            foreach (var (idx, prop) in st.Properties.OrderBy(k => k.Key))
+                                Console.WriteLine($"  [{idx}] {prop.Name} : {prop.MappingType.Type} ({prop.MappingType.StructType ?? prop.MappingType.InnerType?.Type ?? prop.MappingType.EnumName ?? ""})");
+                        }
+                    }
+                    return 0;
+                }
                 case "--out" when i + 1 < args.Length: outDir = Path.GetFullPath(args[++i]); break;
                 case "--cache" when i + 1 < args.Length: cacheDir = Path.GetFullPath(args[++i]); break;
                 case "--ssh-target" when i + 1 < args.Length: sshTarget = args[++i]; break;
@@ -333,6 +385,7 @@ public static class Program
                 case "--flush-mb" when i + 1 < args.Length: flushMb = long.Parse(args[++i]); break;
                 case "--filter" when i + 1 < args.Length: filterId = args[++i]; break;
                 case "--sounds-only": soundsOnly = true; break;
+                case "--metadata-only": metadataOnly = true; break;
                 case "--no-resume": resume = false; break;
                 case "--wine-bin" when i + 1 < args.Length: audioTools.WineBin = args[++i]; break;
                 case "--wine-bottle" when i + 1 < args.Length: audioTools.WineBottle = args[++i]; break;
@@ -346,20 +399,21 @@ public static class Program
 
         var useRemote = !string.IsNullOrWhiteSpace(sshTarget) && !string.IsNullOrWhiteSpace(sshDest);
         var swTotal = Stopwatch.StartNew();
-        Console.WriteLine($"[Start] Mode: {(soundsOnly ? "Sounds (OGG)" : "Animations (PSA/PSK)")} | StageOut: {outDir} | Remote: {(useRemote ? $"{sshTarget}:{sshDest}" : "none")} | Cache: {cacheDir} | Offset: {offset} | Limit: {limit} | Concurrency: {concurrency} | Resume: {resume}");
+        var modeLabel = metadataOnly ? "Metadata (UE group/traversal properties)" : (soundsOnly ? "Sounds (OGG)" : "Animations (PSA/PSK)");
+        Console.WriteLine($"[Start] Mode: {modeLabel} | StageOut: {outDir} | Remote: {(useRemote ? $"{sshTarget}:{sshDest}" : "none")} | Cache: {cacheDir} | Offset: {offset} | Limit: {limit} | Concurrency: {concurrency} | Resume: {resume}");
 
         // 1. Verify native ACL support (required for animation extraction)
         var nativesLoaded = CUE4ParseNatives.IsInitialized;
         var aclAvailable = CUE4ParseNatives.IsFeatureAvailable("ACL\0"u8);
         Console.WriteLine($"[Natives] CUE4ParseNatives loaded={nativesLoaded}, ACL={aclAvailable}");
-        if (!soundsOnly && (!nativesLoaded || !aclAvailable))
+        if (!soundsOnly && !metadataOnly && (!nativesLoaded || !aclAvailable))
         {
             Console.Error.WriteLine("[FATAL] CUE4Parse-Natives with ACL support is required to decompress Fortnite animations! Run scripts/setup.sh first.");
             return 1;
         }
 
         Directory.CreateDirectory(outDir);
-        if (!soundsOnly)
+        if (!soundsOnly && !metadataOnly)
         {
             Directory.CreateDirectory(Path.Combine(outDir, "animations"));
             Directory.CreateDirectory(Path.Combine(outDir, "skeletons"));
@@ -368,7 +422,7 @@ public static class Program
 
         // Pre-load already exported paths from remote NAS if resuming
         var remoteExistingFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (useRemote && !soundsOnly)
+        if (useRemote && !soundsOnly && !metadataOnly)
         {
             RunShell($"ssh -o BatchMode=yes -o ConnectTimeout=15 {sshTarget} \"mkdir -p '{sshDest}/animations' '{sshDest}/skeletons'\"");
             if (resume)
@@ -556,6 +610,11 @@ public static class Program
             Console.WriteLine($"[Emotes] Batch slice: offset={offset}, count={emoteAssets.Count}");
         }
 
+        if (metadataOnly)
+        {
+            return await RunMetadataOnlyAsync(provider, emoteAssets, versionInfo.Version, manifests.Live.Version, outDir, batchTag, concurrency, swTotal);
+        }
+
         if (soundsOnly)
         {
             audioTools.ResolveDefaults();
@@ -628,7 +687,7 @@ public static class Program
                         if (fileCount > 0)
                         {
                             var swFlush = Stopwatch.StartNew();
-                            var cmd = $"tar -cf - -C '{outDir}' animations skeletons | gzip -1 | ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 {sshTarget} \"tar -xzf - -C '{sshDest}'\"";
+                            var cmd = $"COPYFILE_DISABLE=1 tar -cf - -C '{outDir}' animations skeletons | gzip -1 | ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 {sshTarget} \"tar -xzf - -C '{sshDest}'\"";
                             Exception? flushEx = null;
                             for (var attempt = 1; attempt <= 5; attempt++)
                             {
@@ -726,7 +785,8 @@ public static class Program
                     Description = description,
                     ObjectPath = objPath,
                     IsHidden = isHidden,
-                    Tags = tags
+                    Tags = tags,
+                    Metadata = ExtractDanceMetadata(emoteObj)
                 };
 
                 var montages = CollectAllMontages(emoteObj);
@@ -888,7 +948,7 @@ public static class Program
         if (useRemote && string.IsNullOrWhiteSpace(batchTag))
         {
             Console.WriteLine($"[NAS] Uploading {indexFileName} and {errorsFileName} to {sshTarget}:{sshDest}...");
-            RunShell($"tar -cf - -C '{outDir}' '{indexFileName}' '{errorsFileName}' | gzip -1 | ssh -o BatchMode=yes {sshTarget} \"tar -xzf - -C '{sshDest}'\"");
+            RunShell($"COPYFILE_DISABLE=1 tar -cf - -C '{outDir}' '{indexFileName}' '{errorsFileName}' | gzip -1 | ssh -o BatchMode=yes {sshTarget} \"tar -xzf - -C '{sshDest}'\"");
         }
 
         Console.WriteLine();
@@ -903,6 +963,155 @@ public static class Program
         Console.WriteLine($"  Output:               {(useRemote ? $"{sshTarget}:{sshDest}" : outDir)}");
 
         return 0;
+    }
+
+    private static async Task<int> RunMetadataOnlyAsync(
+        OnDemandFileProvider provider,
+        List<FPartialAssetData> emoteAssets,
+        string fortniteVersion,
+        string manifestVersion,
+        string outDir,
+        string? batchTag,
+        int concurrency,
+        Stopwatch swTotal)
+    {
+        var results = new ConcurrentBag<EmoteRecord>();
+        var errors = new ConcurrentBag<ExtractionError>();
+        var processed = 0;
+        var groupCount = 0;
+        var movingCount = 0;
+
+        await Parallel.ForEachAsync(emoteAssets, new ParallelOptions { MaxDegreeOfParallelism = concurrency }, async (assetData, ct) =>
+        {
+            var emoteId = assetData.AssetName.Text;
+            var objPath = assetData.ObjectPath;
+            try
+            {
+                UObject? emoteObj = null;
+                Exception? lastEx = null;
+                for (var attempt = 1; attempt <= 3; attempt++)
+                {
+                    try
+                    {
+                        emoteObj = provider.LoadPackageObject(objPath);
+                        lastEx = null;
+                        break;
+                    }
+                    catch (KeyNotFoundException knf)
+                    {
+                        lastEx = knf;
+                        break;
+                    }
+                    catch (Exception ex)
+                    {
+                        lastEx = ex;
+                        if (attempt < 3) await Task.Delay(400 * attempt, ct);
+                    }
+                }
+
+                if (lastEx is not null || emoteObj is null)
+                {
+                    errors.Add(new ExtractionError { EmoteId = emoteId, ObjectPath = objPath, Stage = "LoadMetadata", Message = lastEx?.Message ?? "Null object" });
+                    return;
+                }
+
+                var meta = ExtractDanceMetadata(emoteObj);
+                if (meta.IsGroupEmote || meta.IsGroupAnimationSync || meta.GroupEmoteToStartLeader is not null || meta.GroupEmoteToStartFollower is not null)
+                    Interlocked.Increment(ref groupCount);
+                if (meta.IsMovingEmote)
+                    Interlocked.Increment(ref movingCount);
+
+                results.Add(new EmoteRecord
+                {
+                    Id = emoteId,
+                    AssetClass = assetData.AssetClass.Text,
+                    DisplayName = emoteObj.GetAnyOrDefault<FText?>("DisplayName", "ItemName")?.Text ?? emoteId,
+                    Description = emoteObj.GetAnyOrDefault<FText?>("Description", "ItemDescription")?.Text?.TrimEnd() ?? "",
+                    ObjectPath = objPath,
+                    IsHidden = HideNames.Any(h => assetData.PackageName.Text.Contains(h, StringComparison.OrdinalIgnoreCase))
+                               || assetData.PackageName.Text.Contains("Placeholder", StringComparison.OrdinalIgnoreCase),
+                    Tags = ExtractGameplayTags(emoteObj),
+                    Metadata = meta
+                });
+            }
+            catch (Exception ex)
+            {
+                errors.Add(new ExtractionError { EmoteId = emoteId, ObjectPath = objPath, Stage = "ExtractMetadata", Message = ex.Message });
+            }
+            finally
+            {
+                var done = Interlocked.Increment(ref processed);
+                if (done % 200 == 0 || done == emoteAssets.Count)
+                    Console.WriteLine($"[Metadata] {done}/{emoteAssets.Count} | groupEmotes: {groupCount} | movingEmotes: {movingCount} | errors: {errors.Count} | elapsed: {swTotal.Elapsed:mm\\:ss}");
+            }
+
+            await ValueTask.CompletedTask;
+        });
+
+        var suffix = string.IsNullOrWhiteSpace(batchTag) ? "" : $".{batchTag}";
+        var outPath = Path.Combine(outDir, $"metadata{suffix}.json");
+        var payload = new
+        {
+            fortniteVersion,
+            manifestVersion,
+            extractedAtUtc = DateTime.UtcNow.ToString("O"),
+            stats = new
+            {
+                emotesScanned = emoteAssets.Count,
+                emotesExtracted = results.Count,
+                groupEmotesByProperty = groupCount,
+                movingEmotesByProperty = movingCount,
+                errorCount = errors.Count
+            },
+            emotes = results.OrderBy(r => r.Id, StringComparer.OrdinalIgnoreCase).ToList()
+        };
+        await File.WriteAllTextAsync(outPath, JsonConvert.SerializeObject(payload, Formatting.Indented));
+        Console.WriteLine($"[Metadata][Done] Wrote {outPath} ({results.Count} emotes, {groupCount} group, {movingCount} moving, {errors.Count} errors) in {swTotal.Elapsed:mm\\:ss}");
+        return 0;
+    }
+
+    private static string? GetLinkedAssetId(UObject obj, string propName)
+    {
+        var path = obj.GetObjectPath(propName);
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        var afterDot = path.Contains('.') ? path.SubstringAfterLast('.') : path.SubstringAfterLast('/');
+        return string.IsNullOrWhiteSpace(afterDot) ? path : afterDot;
+    }
+
+    internal static EmoteDanceMetadata ExtractDanceMetadata(UObject obj)
+    {
+        Vec3Record? posOffset = null;
+        if (obj.TryGetValue(out FVector vec, "GroupEmotePositionOffset")
+            && (MathF.Abs(vec.X) > 1e-4f || MathF.Abs(vec.Y) > 1e-4f || MathF.Abs(vec.Z) > 1e-4f))
+        {
+            posOffset = new Vec3Record { X = vec.X, Y = vec.Y, Z = vec.Z };
+        }
+
+        return new EmoteDanceMetadata
+        {
+            IsGroupEmote = obj.GetOrDefault("bGroupEmote", false),
+            IsGroupAnimationSync = obj.GetOrDefault("bGroupAnimationSync", false),
+            GroupSyncAnimOffset = obj.GetOrDefault("GroupSyncAnimOffset", 0.0f),
+            GroupEmoteToStartLeader = GetLinkedAssetId(obj, "GroupEmoteToStartLeader"),
+            GroupEmoteToStartFollower = GetLinkedAssetId(obj, "GroupEmoteToStartFollower"),
+            GroupEmoteToStartLeaderIfBothOwn = GetLinkedAssetId(obj, "GroupEmoteToStartLeaderIfBothOwn"),
+            GroupEmoteToStartFollowerIfBothOwn = GetLinkedAssetId(obj, "GroupEmoteToStartFollowerIfBothOwn"),
+            GroupEmoteToStartLeaderAdHoc = GetLinkedAssetId(obj, "GroupEmoteToStartLeader_AdHocSquadUp"),
+            GroupEmoteToStartFollowerAdHoc = GetLinkedAssetId(obj, "GroupEmoteToStartFollower_AdHocSquadUp"),
+            GroupEmotePositionOffset = posOffset,
+            GroupEmotePositionOffsetTolerance = obj.GetOrDefault("GroupEmotePositionOffsetTolerance", 0.0f),
+            GroupEmoteFollowDistance = obj.GetOrDefault("GroupEmoteFollowDistance", 0.0f),
+            LockGroupEmoteLeaderRotation = obj.GetOrDefault("bLockGroupEmoteLeaderRotation", false),
+            GroupEmoteLeaderRotationYawOffset = obj.GetOrDefault("GroupEmoteLeaderRotationYawOffset", 0.0f),
+            GroupEmoteFollowerRotationYawOffset = obj.GetOrDefault("GroupEmoteFollowerRotationYawOffset", 0.0f),
+            IsMovingEmote = obj.GetOrDefault("bMovingEmote", false),
+            WalkForwardSpeed = obj.GetOrDefault("WalkForwardSpeed", 0.0f),
+            MoveForwardOnly = obj.GetOrDefault("bMoveForwardOnly", false),
+            MoveFollowingOnly = obj.GetOrDefault("bMoveFollowingOnly", false),
+            HasFacialAnimation = obj.GetOrDefault("bMontageContainsFacialAnimation", false),
+            PlayRandomSection = obj.GetOrDefault("bPlayRandomSection", false),
+            CustomDanceAbility = obj.GetObjectPath("CustomDanceAbility")
+        };
     }
 
     internal static void RunShell(string command)

@@ -122,10 +122,11 @@ fi
 if [[ -n "$SSH_TARGET" && -n "$SSH_DEST" ]]; then
   echo "=== Uploading merged index files to $SSH_TARGET:$SSH_DEST ==="
   FILES_TO_UPLOAD=(index.json)
+  [[ -f "$OUT_DIR/group_emotes.json" ]] && FILES_TO_UPLOAD+=(group_emotes.json)
   [[ -f "$OUT_DIR/errors.json" ]] && FILES_TO_UPLOAD+=(errors.json)
   [[ -f "$OUT_DIR/sound_errors.json" ]] && FILES_TO_UPLOAD+=(sound_errors.json)
   # shellcheck disable=SC2086
-  tar -cf - -C "$OUT_DIR" "${FILES_TO_UPLOAD[@]}" | gzip -1 | ssh -o BatchMode=yes $SSH_TARGET "tar -xzf - -C '$SSH_DEST'"
+  COPYFILE_DISABLE=1 tar -cf - -C "$OUT_DIR" "${FILES_TO_UPLOAD[@]}" | gzip -1 | ssh -o BatchMode=yes $SSH_TARGET "tar -xzf - -C '$SSH_DEST'"
 fi
 
 echo "Done! Output index: $OUT_DIR/index.json"
