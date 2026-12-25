@@ -1,6 +1,6 @@
 # fortnite-emote-extractor
 
-Headless cross-platform (macOS ARM64 / Linux / Windows) CLI to extract **every Fortnite emote animation, skeleton, and audio track** directly from Epic's live On-Demand CDN — without Windows or a local Fortnite installation.
+Headless cross-platform (macOS ARM64 / Linux / Windows) CLI to extract **every Fortnite emote animation, skeleton, audio track, 3D prop, and metadata record** directly from Epic's live On-Demand CDN — without Windows or a local Fortnite installation.
 
 Built on top of [`h4lfheart/FortnitePorting`](https://github.com/h4lfheart/FortnitePorting), [`CUE4Parse`](https://github.com/FabianFG/CUE4Parse), and `EpicManifestParser`.
 
@@ -12,7 +12,8 @@ Built on top of [`h4lfheart/FortnitePorting`](https://github.com/h4lfheart/Fortn
   - Additive corrective baking (`AdditiveCorrective` slot layered onto base pose sequences)
 - **Skeletons (`.psk`)** — ActorX skeletons referenced by each emote montage
 - **Audio (`.ogg`)** — Emote music and SFX from `FortAnimNotifyState_EmoteSound` (`SoundCue` trees & `MetaSoundSource` graphs) decoded from Fortnite's `.rada` / `.binka` / `.adpcm` formats into gapless-looping Ogg Vorbis
-- **Metadata (`index.json` + `group_emotes.json`)** — Unified manifest mapping every emote ID, display name, description, gameplay tags, Unreal Engine choreography properties (`bGroupEmote`, `bGroupAnimationSync`, `GroupEmotePositionOffset` XYZ, yaw offsets, `GroupEmoteToStartLeader`/`Follower`/`*IfBothOwn`, `bMovingEmote`, `WalkForwardSpeed`, `CustomDanceAbility`), variants, section timing, loop flags, `.psa`/`.psk` paths, and `.ogg` audio cues, plus a curated `group_emotes.json` for synced/multiplayer emotes.
+- **3D Emote Props (`.glb` + `.psk`/`.psa`)** — Static & skeletal props from `FortAnimNotifyState_SpawnProp` exported as LOD-0 **glTF 2.0 (`.glb`)** with embedded PBR materials/textures, plus matching ActorX `.psk` rigs and `.psa` prop animations for animated props, along with attach socket (`SocketName`), transform offsets (`LocationOffset`, `RotationOffset`, `Scale`), and spawn/duration timing
+- **Metadata (`index.json` + `group_emotes.json`)** — Unified manifest mapping every emote ID, display name, description, gameplay tags, rarity/series/season/set/source, accurate montage section-graph loop classification (`Loops`, `LoopType`: `continuous_loop` / `intro_then_loop` / `one_shot`, `IntroDurationSeconds`, `LoopDurationSeconds`, `HasIntro`, `HasOutro`, blend times, `SectionGraph`), Unreal Engine choreography & traversal properties (`bGroupEmote`, `bGroupAnimationSync`, `GroupEmotePositionOffset` XYZ, yaw offsets, `GroupEmoteToStartLeader`/`Follower`/`*IfBothOwn`, `bMovingEmote`, `WalkForwardSpeed`, `MoveForwardOnly`, `CustomDanceAbility`), variants, sections, props, and audio cues, plus a curated `group_emotes.json` for synced/multiplayer emotes.
 
 ## Prerequisites
 
@@ -49,6 +50,9 @@ cd fortnite-emote-extractor
 # Extract audio for a single emote
 ./src/EmoteExtractor/bin/Release/net10.0/EmoteExtractor --sounds-only --filter EID_Floss --out ./out
 
+# Extract 3D props + accurate loop/extended metadata for a single emote
+./src/EmoteExtractor/bin/Release/net10.0/EmoteExtractor --props-and-meta --filter EID_AccentWall --out ./out
+
 # Extract only Unreal Engine group/traversal metadata for all emotes (fast, no animations/audio)
 ./src/EmoteExtractor/bin/Release/net10.0/EmoteExtractor --metadata-only --out ./out
 uv run python scripts/merge-index.py --dir ./out
@@ -68,9 +72,11 @@ uv run python scripts/merge-index.py --dir ./out
   --ssh-dest "/mnt/data/fortnite-emotes" \
   --flush-mb 40
 
-# Animations only or sounds only
+# Individual modes: animations, sounds, props, or metadata
 ./scripts/extract-all.sh --mode animations --out ./out
 ./scripts/extract-all.sh --mode sounds --out ./out
+./scripts/extract-all.sh --mode props --out ./out
+./scripts/extract-all.sh --mode metadata --out ./out
 ```
 
 ### Output layout
@@ -80,14 +86,16 @@ out/
 ├── animations/        # Deduplicated ActorX .psa files by Unreal package path
 ├── skeletons/         # ActorX .psk skeleton files
 ├── sounds/            # Deduplicated Ogg Vorbis .ogg audio tracks
-├── index.json         # Unified metadata index linking emotes -> UE metadata, variants, sections & sounds
+├── props/             # 3D emote props: glTF 2.0 .glb (embedded PBR textures) + .psk/.psa for animated props
+├── index.json         # Unified metadata index (animations, sounds, 3D props, loop/duration, UE metadata)
 ├── group_emotes.json  # Curated index of all synced/group emotes with offsets & leader/follower links
 ├── errors.json        # Any animation/package load errors (e.g. unreleased encrypted pakchunks)
-└── sound_errors.json  # Any audio decode errors
+├── sound_errors.json  # Any audio decode errors
+└── props_errors.json  # Any prop mesh/animation export errors
 ```
 
 ## Notes
 
 - **Thread-safe manifest streaming:** Uses `CloneableManifestArchive` so concurrent worker threads each get an independent `FFileManifestStream` (avoiding `Position` race conditions under parallel reads).
-- **Resumable:** By default, existing non-empty `.psa`, `.psk`, and `.ogg` files (locally or on the remote SSH target) are skipped on re-runs. Pass `--no-resume` to force re-export.
+- **Resumable:** By default, existing non-empty `.psa`, `.psk`, `.ogg`, and `.glb` files (locally or on the remote SSH target) are skipped on re-runs. Pass `--no-resume` to force re-export.
 - **License / Credits:** Relies on [`h4lfheart/FortnitePorting`](https://github.com/h4lfheart/FortnitePorting) and [`CUE4Parse`](https://github.com/FabianFG/CUE4Parse) for Unreal Engine parsing and Fortnite manifest/key discovery.

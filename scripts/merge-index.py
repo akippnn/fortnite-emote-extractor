@@ -183,6 +183,7 @@ def main() -> int:
     anim_files = sorted(glob.glob(os.path.join(stage, "index.b*.json")))
     sound_files = sorted(glob.glob(os.path.join(stage, "sounds_index.s*.json")))
     meta_files = sorted(glob.glob(os.path.join(stage, "metadata*.json")))
+    props_files = sorted(glob.glob(os.path.join(stage, "props_meta*.json")))
 
     index: dict | None = None
     anim_errors: list[dict] = []
@@ -341,6 +342,107 @@ def main() -> int:
                     moving_count += 1
         index["stats"]["emotesWithDanceMetadata"] = attached
         index["stats"]["movingEmotesCount"] = moving_count
+
+    if props_files and index is not None:
+        props_map: dict[str, dict] = {}
+        props_errors: list[dict] = []
+        for path in props_files:
+            pd = load_json(path)
+            for e in pd.get("emotes", []):
+                props_map[e["Id"].lower()] = e
+            err_path = path.replace("props_meta", "props_errors", 1)
+            if os.path.exists(err_path):
+                props_errors.extend(load_json(err_path))
+
+        seen_pe: set[tuple] = set()
+        dedup_prop_errors = []
+        for e in sorted(props_errors, key=lambda x: (x["EmoteId"].lower(), x["Stage"])):
+            k = (e["EmoteId"].lower(), e["Stage"], e["ObjectPath"])
+            if k not in seen_pe:
+                seen_pe.add(k)
+                dedup_prop_errors.append(e)
+
+        unique_prop_glb: set[str] = set()
+        unique_prop_psk: set[str] = set()
+        unique_prop_psa: set[str] = set()
+        emotes_with_props = 0
+        looping_count = 0
+        intro_then_loop_count = 0
+        continuous_loop_count = 0
+        one_shot_count = 0
+
+        for emote in index["emotes"]:
+            pe = props_map.get(emote["Id"].lower())
+            if pe is None:
+                continue
+            ext = pe.get("ExtendedMeta") or {}
+            emote["Loops"] = bool(ext.get("Loops"))
+            emote["LoopType"] = ext.get("LoopType", "one_shot")
+            emote["TotalDurationSeconds"] = ext.get("TotalDurationSeconds", 0.0)
+            emote["IntroDurationSeconds"] = ext.get("IntroDurationSeconds", 0.0)
+            emote["LoopDurationSeconds"] = ext.get("LoopDurationSeconds", 0.0)
+            emote["HasIntro"] = bool(ext.get("HasIntro"))
+            emote["HasOutro"] = bool(ext.get("HasOutro"))
+            emote["HasProps"] = bool(ext.get("HasProps"))
+            emote["PropCount"] = int(ext.get("PropCount", 0))
+            emote["Rarity"] = ext.get("Rarity")
+            emote["Series"] = ext.get("Series")
+            emote["Season"] = ext.get("Season")
+            emote["SetTag"] = ext.get("SetTag")
+            emote["Source"] = ext.get("Source")
+            emote["ExtendedMetadata"] = ext
+
+            if emote["HasProps"]:
+                emotes_with_props += 1
+            if emote["Loops"]:
+                looping_count += 1
+                if emote["LoopType"] == "intro_then_loop":
+                    intro_then_loop_count += 1
+                else:
+                    continuous_loop_count += 1
+            elif emote.get("Variants"):
+                one_shot_count += 1
+
+            pv_map = {k.lower(): v for k, v in (pe.get("Variants") or {}).items()}
+            for var in emote.get("Variants", []):
+                vm = pv_map.get(var["Label"].lower())
+                if vm is None:
+                    continue
+                var["Loops"] = bool(vm.get("Loops"))
+                var["LoopType"] = vm.get("LoopType", "one_shot")
+                var["MontageLengthSeconds"] = vm.get("MontageLengthSeconds", 0.0)
+                var["IntroDurationSeconds"] = vm.get("IntroDurationSeconds", 0.0)
+                var["LoopDurationSeconds"] = vm.get("LoopDurationSeconds", 0.0)
+                var["HasIntro"] = bool(vm.get("HasIntro"))
+                var["HasOutro"] = bool(vm.get("HasOutro"))
+                var["EnableAutoBlendOut"] = bool(vm.get("EnableAutoBlendOut", True))
+                var["BlendInTime"] = vm.get("BlendInTime", 0.0)
+                var["BlendOutTime"] = vm.get("BlendOutTime", 0.0)
+                var["SectionGraph"] = vm.get("SectionGraph", [])
+                var["Props"] = vm.get("Props", [])
+                for p in var["Props"]:
+                    if p.get("GlbPath"):
+                        unique_prop_glb.add(p["GlbPath"])
+                    if p.get("PskPath"):
+                        unique_prop_psk.add(p["PskPath"])
+                    for a in p.get("AnimSections", []):
+                        if a.get("PsaPath"):
+                            unique_prop_psa.add(a["PsaPath"])
+
+        index["format"] = "ActorX (psa + psk) + Ogg Vorbis (ogg) + glTF 2.0 Props (glb)"
+        index["stats"]["emotesWithProps"] = emotes_with_props
+        index["stats"]["uniquePropGlbFiles"] = len(unique_prop_glb)
+        index["stats"]["uniquePropPskFiles"] = len(unique_prop_psk)
+        index["stats"]["uniquePropPsaFiles"] = len(unique_prop_psa)
+        index["stats"]["loopingEmotes"] = looping_count
+        index["stats"]["continuousLoopEmotes"] = continuous_loop_count
+        index["stats"]["introThenLoopEmotes"] = intro_then_loop_count
+        index["stats"]["oneShotEmotes"] = one_shot_count
+        index["stats"]["propErrorCount"] = len(dedup_prop_errors)
+
+        with open(os.path.join(stage, "props_errors.json"), "w", encoding="utf-8") as f:
+            json.dump(dedup_prop_errors, f, indent=2)
+        index["extractedAtUtc"] = datetime.now(timezone.utc).isoformat()
 
     if index is None:
         print("[merge-index] No batch index files found.")

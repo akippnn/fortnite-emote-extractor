@@ -321,6 +321,7 @@ public static class Program
               --flush-mb <MB>        Flush staged files to SSH host every N MB (default: 120)
               --filter <substr>      Only process emotes matching substring
               --sounds-only          Extract & decode emote audio tracks to Ogg Vorbis (.ogg)
+              --props-and-meta       Extract 3D emote props (.glb/.psk/.psa) + loop/duration/rarity metadata
               --metadata-only        Extract only Unreal Engine emote/group metadata (metadata.json)
               --no-resume            Re-export files even if they already exist
               --wine-bin <path>      Path to Wine / CrossOver wine binary (for .rada/.binka on macOS/Linux)
@@ -345,6 +346,7 @@ public static class Program
         var concurrency = 8;
         var resume = true;
         var soundsOnly = false;
+        var propsAndMeta = false;
         var metadataOnly = false;
         var flushMb = 120L;
         string? filterId = null;
@@ -385,6 +387,7 @@ public static class Program
                 case "--flush-mb" when i + 1 < args.Length: flushMb = long.Parse(args[++i]); break;
                 case "--filter" when i + 1 < args.Length: filterId = args[++i]; break;
                 case "--sounds-only": soundsOnly = true; break;
+                case "--props-and-meta": propsAndMeta = true; break;
                 case "--metadata-only": metadataOnly = true; break;
                 case "--no-resume": resume = false; break;
                 case "--wine-bin" when i + 1 < args.Length: audioTools.WineBin = args[++i]; break;
@@ -399,10 +402,13 @@ public static class Program
 
         var useRemote = !string.IsNullOrWhiteSpace(sshTarget) && !string.IsNullOrWhiteSpace(sshDest);
         var swTotal = Stopwatch.StartNew();
-        var modeLabel = metadataOnly ? "Metadata (UE group/traversal properties)" : (soundsOnly ? "Sounds (OGG)" : "Animations (PSA/PSK)");
+        var modeLabel = metadataOnly ? "Metadata (UE group/traversal properties)"
+            : propsAndMeta ? "Props & Loop/Extended Metadata (GLB/PSK/PSA)"
+            : soundsOnly ? "Sounds (OGG)"
+            : "Animations (PSA/PSK)";
         Console.WriteLine($"[Start] Mode: {modeLabel} | StageOut: {outDir} | Remote: {(useRemote ? $"{sshTarget}:{sshDest}" : "none")} | Cache: {cacheDir} | Offset: {offset} | Limit: {limit} | Concurrency: {concurrency} | Resume: {resume}");
 
-        // 1. Verify native ACL support (required for animation extraction)
+        // 1. Verify native ACL support (required for animation and prop animation extraction)
         var nativesLoaded = CUE4ParseNatives.IsInitialized;
         var aclAvailable = CUE4ParseNatives.IsFeatureAvailable("ACL\0"u8);
         Console.WriteLine($"[Natives] CUE4ParseNatives loaded={nativesLoaded}, ACL={aclAvailable}");
@@ -413,7 +419,7 @@ public static class Program
         }
 
         Directory.CreateDirectory(outDir);
-        if (!soundsOnly && !metadataOnly)
+        if (!soundsOnly && !metadataOnly && !propsAndMeta)
         {
             Directory.CreateDirectory(Path.Combine(outDir, "animations"));
             Directory.CreateDirectory(Path.Combine(outDir, "skeletons"));
@@ -422,7 +428,7 @@ public static class Program
 
         // Pre-load already exported paths from remote NAS if resuming
         var remoteExistingFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (useRemote && !soundsOnly && !metadataOnly)
+        if (useRemote && !soundsOnly && !metadataOnly && !propsAndMeta)
         {
             RunShell($"ssh -o BatchMode=yes -o ConnectTimeout=15 {sshTarget} \"mkdir -p '{sshDest}/animations' '{sshDest}/skeletons'\"");
             if (resume)
@@ -613,6 +619,23 @@ public static class Program
         if (metadataOnly)
         {
             return await RunMetadataOnlyAsync(provider, emoteAssets, versionInfo.Version, manifests.Live.Version, outDir, batchTag, concurrency, swTotal);
+        }
+
+        if (propsAndMeta)
+        {
+            return await PropsAndMetaExtractor.RunAsync(
+                provider,
+                emoteAssets,
+                versionInfo.Version,
+                manifests.Live.Version,
+                outDir,
+                sshTarget,
+                sshDest,
+                batchTag,
+                concurrency,
+                flushMb,
+                resume,
+                swTotal);
         }
 
         if (soundsOnly)

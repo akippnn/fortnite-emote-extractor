@@ -34,7 +34,7 @@ while [[ $# -gt 0 ]]; do
 Usage: ./scripts/extract-all.sh [options]
 
 Options:
-  --mode <all|animations|sounds>   What to extract (default: all)
+  --mode <all|animations|sounds|props>   What to extract (default: all)
   --out <dir>                      Local output/staging directory (default: ./out)
   --cache <dir>                    Chunk/manifest cache directory (default: ./.cache)
   --batch-size <N>                 Emotes per batch before pruning ephemeral chunks (default: 600)
@@ -112,6 +112,21 @@ if [[ "$MODE" == "all" || "$MODE" == "sounds" ]]; then
   done
 fi
 
+if [[ "$MODE" == "all" || "$MODE" == "props" ]]; then
+  idx=0
+  for ((offset = 0; offset < TOTAL_EST; offset += BATCH_SIZE)); do
+    tag="p${idx}"
+    echo "=== Props & Loop Metadata batch $tag (offset=$offset limit=$BATCH_SIZE) ==="
+    if [[ -n "$SSH_TARGET" ]]; then
+      rm -rf "$OUT_DIR/props"
+    fi
+    "$BIN" "${COMMON_ARGS[@]}" --props-and-meta --offset "$offset" --limit "$BATCH_SIZE" --batch-tag "$tag"
+    snapshot_init_cache
+    prune_ephemeral_chunks
+    idx=$((idx + 1))
+  done
+fi
+
 echo "=== Merging unified index.json ==="
 if command -v uv >/dev/null 2>&1; then
   uv run python "$ROOT_DIR/scripts/merge-index.py" --dir "$OUT_DIR"
@@ -125,6 +140,7 @@ if [[ -n "$SSH_TARGET" && -n "$SSH_DEST" ]]; then
   [[ -f "$OUT_DIR/group_emotes.json" ]] && FILES_TO_UPLOAD+=(group_emotes.json)
   [[ -f "$OUT_DIR/errors.json" ]] && FILES_TO_UPLOAD+=(errors.json)
   [[ -f "$OUT_DIR/sound_errors.json" ]] && FILES_TO_UPLOAD+=(sound_errors.json)
+  [[ -f "$OUT_DIR/props_errors.json" ]] && FILES_TO_UPLOAD+=(props_errors.json)
   # shellcheck disable=SC2086
   COPYFILE_DISABLE=1 tar -cf - -C "$OUT_DIR" "${FILES_TO_UPLOAD[@]}" | gzip -1 | ssh -o BatchMode=yes $SSH_TARGET "tar -xzf - -C '$SSH_DEST'"
 fi
